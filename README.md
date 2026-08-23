@@ -1,471 +1,693 @@
-Technical Specification & Implementation Prompt: Gemini Agentic Mobile IDE
-Goal & Architecture Overview
-Build a standalone, open-source Android IDE application in Kotlin and Jetpack Compose that embeds an autonomous software engineering agent powered by Gemini 2.5 Pro / Flash.
-The app includes:
- * An encrypted on-device keystore for the user's Gemini API key.
- * A full-featured code editor view using sora-editor.
- * An on-device execution/compiler sandbox (Eclipse ECJ + D8) for building Java/Android apps locally.
- * An autonomous ReAct (Reason + Act) agent loop utilizing native Gemini Function Calling to inspect, edit, multi-patch files, and run local compiler diagnostics iteratively.
-1. Project Configuration & Dependencies
-In app/build.gradle.kts:
+Technical Specification & Implementation Guide: Java-Based Gemini Agentic Mobile IDE
+Overview
+This specification details the creation of a standalone, open-source Android IDE APK written in pure Java (using classic XML layouts / Android Views). It includes an on-device code editor, an encrypted Android KeyStore vault for the Gemini API key, an in-process Java compiler (Eclipse ECJ), and an autonomous ReAct (Reason + Act) agent loop communicating with the Gemini Developer API via OkHttp.
+1. Project Configuration & Gradle Dependencies
+In app/build.gradle:
 plugins {
-    alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
-    alias(libs.plugins.kotlin.compose)
+    id 'com.android.application'
 }
 
 android {
-    namespace = "com.agentide.app"
-    compileSdk = 35
+    namespace 'com.agentide.javaide'
+    compileSdk 35
 
     defaultConfig {
-        applicationId = "com.agentide.app"
-        minSdk = 26
-        targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        applicationId "com.agentide.javaide"
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName "1.0.0"
     }
 
     buildFeatures {
-        compose = true
+        viewBinding true
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-    kotlinOptions {
-        jvmTarget = "17"
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
     }
 }
 
 dependencies {
-    // Jetpack Compose BOM & UI
-    implementation(platform("androidx.compose:compose-bom:2024.09.00"))
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
+    // AndroidX & UI
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'com.google.android.material:material:1.12.0'
+    implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
 
-    // Hardware Security & Storage
-    implementation("androidx.security:security-crypto:1.1.0-alpha06")
+    // Security & Encrypted SharedPreferences
+    implementation 'androidx.security:security-crypto:1.1.0-alpha06'
 
-    // Official Google GenAI SDK
-    implementation("com.google.ai.client.generativeai:generativeai:0.9.0")
+    // Sora Code Editor & Java Language Pack
+    implementation platform('io.github.Rosemoe.sora-editor:bom:0.23.4')
+    implementation 'io.github.Rosemoe.sora-editor:editor'
+    implementation 'io.github.Rosemoe.sora-editor:language-java'
 
-    // Sora Editor Core (Code view)
-    implementation(platform("io.github.Rosemoe.sora-editor:bom:0.23.4"))
-    implementation("io.github.Rosemoe.sora-editor:editor")
-    implementation("io.github.Rosemoe.sora-editor:language-java")
+    // HTTP Client & JSON Parsing
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'org.json:json:20240303'
 
-    // Coroutines & JSON
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
-    implementation("org.json:json:20240303")
+    // Eclipse Compiler for Java (ECJ) for on-device compilation
+    implementation 'org.eclipse.jdt:ecj:3.38.0'
 }
 
-2. Secure Config Layer (EncryptedConfigManager.kt)
-Store the Gemini API token using AES-256 GCM backed by the Android KeyStore.
-package com.agentide.app.security
+2. Encrypted API Key Storage (SecureConfigManager.java)
+Manages hardware-backed AES-256 GCM encryption via Android KeyStore to prevent token leakage.
+package com.agentide.javaide.security;
 
-import android.content.Context
-import android.content.SharedPreferences
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
+import android.content.Context;
+import android.content.SharedPreferences;
+import androidx.security.crypto.EncryptedSharedPreferences;
+import androidx.security.crypto.MasterKey;
+import java.io.IOException;
+import java.security.GeneralSecurityException;
 
-class EncryptedConfigManager(context: Context) {
-    private val masterKey = MasterKey.Builder(context)
-        .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-        .build()
+public class SecureConfigManager {
+    private static final String PREFS_NAME = "agent_secure_vault.enc";
+    private static final String KEY_GEMINI_API = "gemini_api_key";
+    private SharedPreferences prefs;
 
-    private val prefs: SharedPreferences = EncryptedSharedPreferences.create(
-        context,
-        "agent_secure_vault.enc",
-        masterKey,
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-    )
+    public SecureConfigManager(Context context) {
+        try {
+            MasterKey masterKey = new MasterKey.Builder(context)
+                    .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                    .build();
 
-    fun saveApiKey(key: String) = prefs.edit().putString("gemini_api_key", key.trim()).apply()
-    fun getApiKey(): String? = prefs.getString("gemini_api_key", null)
-    fun hasKey(): Boolean = !getApiKey().isNullOrBlank()
-    fun clearKey() = prefs.edit().clear().apply()
+            prefs = EncryptedSharedPreferences.create(
+                    context,
+                    PREFS_NAME,
+                    masterKey,
+                    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            );
+        } catch (GeneralSecurityException | IOException e) {
+            e.printStackTrace();
+        }
+    }
+
+    public void saveApiKey(String key) {
+        if (prefs != null && key != null) {
+            prefs.edit().putString(KEY_GEMINI_API, key.trim()).apply();
+        }
+    }
+
+    public String getApiKey() {
+        return prefs != null ? prefs.getString(KEY_GEMINI_API, null) : null;
+    }
+
+    public boolean hasApiKey() {
+        String key = getApiKey();
+        return key != null && !key.trim().isEmpty();
+    }
 }
 
-3. Sandboxed Compilation Toolchain (AndroidCompiler.kt)
-Provide an in-app toolchain that compiles Java source files to .class bytecode and extracts compile diagnostics directly on-device.
-package com.agentide.app.compiler
+3. On-Device Compiler Engine (JavaWorkspaceCompiler.java)
+Uses Eclipse ECJ to parse, type-check, and compile .java files directly into .class bytecode in the sandbox, returning compiler diagnostics.
+package com.agentide.javaide.compiler;
 
-import android.content.Context
-import java.io.File
-import java.io.PrintWriter
-import java.io.StringWriter
+import org.eclipse.jdt.core.compiler.batch.BatchCompiler;
+import java.io.File;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.util.ArrayList;
+import java.util.List;
 
-data class CompilationResult(val isSuccess: Boolean, val diagnostics: String)
+public class JavaWorkspaceCompiler {
 
-class AndroidCompiler(private val context: Context) {
-    fun compileJavaWorkspace(workspaceDir: File): CompilationResult {
-        val srcDir = File(workspaceDir, "src")
-        val binDir = File(workspaceDir, "bin").apply { mkdirs() }
-        
-        val sourceFiles = srcDir.walkTopDown()
-            .filter { it.extension == "java" }
-            .map { it.absolutePath }
-            .toList()
+    public static class CompileResult {
+        public final boolean isSuccess;
+        public final String diagnostics;
+
+        public CompileResult(boolean isSuccess, String diagnostics) {
+            this.isSuccess = isSuccess;
+            this.diagnostics = diagnostics;
+        }
+    }
+
+    public CompileResult compile(File workspaceRoot) {
+        File srcDir = new File(workspaceRoot, "src");
+        File binDir = new File(workspaceRoot, "bin");
+        if (!binDir.exists()) binDir.mkdirs();
+
+        List<File> sourceFiles = new ArrayList<>();
+        collectJavaFiles(srcDir, sourceFiles);
 
         if (sourceFiles.isEmpty()) {
-            return CompilationResult(true, "No Java files found to compile.")
+            return new CompileResult(true, "No .java source files found in /src.");
         }
 
-        val outputWriter = StringWriter()
-        val printWriter = PrintWriter(outputWriter)
+        List<String> commandArgs = new ArrayList<>();
+        commandArgs.add("-17");
+        commandArgs.add("-d");
+        commandArgs.add(binDir.getAbsolutePath());
+        commandArgs.add("-sourcepath");
+        commandArgs.add(srcDir.getAbsolutePath());
 
-        val args = mutableListOf(
-            "-17",
-            "-d", binDir.absolutePath,
-            "-sourcepath", srcDir.absolutePath
-        ).apply { addAll(sourceFiles) }.toTypedArray()
-
-        val success = org.eclipse.jdt.core.compiler.batch.BatchCompiler.compile(
-            args, printWriter, printWriter, null
-        )
-
-        return CompilationResult(
-            isSuccess = success,
-            diagnostics = outputWriter.toString().ifEmpty { if (success) "Compilation succeeded cleanly." else "Compilation failed with unknown error." }
-        )
-    }
-}
-
-4. Agent Tool Declarations & Engine (GeminiDevAgent.kt)
-Expose developer operations (read_file, write_file, list_workspace, run_build, patch_file) as schema tools to Gemini.
-package com.agentide.app.agent
-
-import com.agentide.app.compiler.AndroidCompiler
-import com.google.ai.client.generativeai.GenerativeModel
-import com.google.ai.client.generativeai.type.Schema
-import com.google.ai.client.generativeai.type.content
-import com.google.ai.client.generativeai.type.defineFunction
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
-import org.json.JSONObject
-import java.io.File
-
-sealed class AgentState {
-    data class Thinking(val step: Int) : AgentState()
-    data class ToolExecution(val toolName: String, val params: String) : AgentState()
-    data class Success(val finalSummary: String) : AgentState()
-    data class Error(val message: String) : AgentState()
-}
-
-class GeminiDevAgent(
-    apiKey: String,
-    private val workspaceRoot: File,
-    private val compiler: AndroidCompiler
-) {
-    private val tools = listOf(
-        defineFunction("read_file", "Reads source file content", listOf(Schema.str("filePath", "Relative path"))),
-        defineFunction("write_file", "Overwrites or creates file", listOf(Schema.str("filePath", "Relative path"), Schema.str("content", "New content"))),
-        defineFunction("list_workspace", "Lists all project files", emptyList()),
-        defineFunction("run_build", "Executes compiler and returns compilation errors/warnings", emptyList())
-    )
-
-    private val model = GenerativeModel(
-        modelName = "gemini-1.5-pro",
-        apiKey = apiKey,
-        tools = tools,
-        systemInstruction = content {
-            text(
-                "You are an expert autonomous software engineer working directly in a mobile IDE workspace. " +
-                "When assigned a coding objective or bug fix: " +
-                "1. Inspect existing files using 'list_workspace' and 'read_file'. " +
-                "2. Apply precise modifications via 'write_file'. " +
-                "3. ALWAYS verify changes by calling 'run_build'. If errors are reported, fix them iteratively. " +
-                "4. Only produce a final natural response when build passes."
-            )
+        for (File f : sourceFiles) {
+            commandArgs.add(f.getAbsolutePath());
         }
-    )
 
-    fun runAgenticTask(userGoal: String, maxIterations: Int = 10): Flow<AgentState> = flow {
-        val chat = model.startChat()
-        var currentResponse = chat.sendMessage(userGoal)
+        StringWriter out = new StringWriter();
+        PrintWriter printWriter = new PrintWriter(out);
 
-        for (step in 1..maxIterations) {
-            emit(AgentState.Thinking(step))
-            val functionCall = currentResponse.functionCalls.firstOrNull()
+        boolean success = BatchCompiler.compile(
+                commandArgs.toArray(new String[0]),
+                printWriter,
+                printWriter,
+                null
+        );
 
-            if (functionCall == null) {
-                emit(AgentState.Success(currentResponse.text ?: "Task finished."))
-                return@flow
-            }
-
-            emit(AgentState.ToolExecution(functionCall.name, functionCall.args.toString()))
-            val resultJson = executeTool(functionCall.name, functionCall.args)
-
-            currentResponse = chat.sendMessage(content("function") {
-                part(functionCall.name, resultJson)
-            })
+        String logOutput = out.toString();
+        if (logOutput.trim().isEmpty()) {
+            logOutput = success ? "Compilation Succeeded (0 errors)." : "Compilation failed.";
         }
-        emit(AgentState.Error("Agent reached maximum step limit without concluding."))
+
+        return new CompileResult(success, logOutput);
     }
 
-    private fun executeTool(name: String, args: Map<String, String>): JSONObject {
-        val json = JSONObject()
-        when (name) {
-            "list_workspace" -> {
-                val files = workspaceRoot.walkTopDown()
-                    .filter { it.isFile }
-                    .map { it.relativeTo(workspaceRoot).path }
-                    .toList()
-                json.put("status", "ok")
-                json.put("files", files)
-            }
-            "read_file" -> {
-                val file = File(workspaceRoot, args["filePath"] ?: "")
-                if (file.exists()) {
-                    json.put("status", "ok")
-                    json.put("content", file.readText())
-                } else {
-                    json.put("status", "error")
-                    json.put("message", "File not found: ${args["filePath"]}")
-                }
-            }
-            "write_file" -> {
-                val target = File(workspaceRoot, args["filePath"] ?: "")
-                target.parentFile?.mkdirs()
-                target.writeText(args["content"] ?: "")
-                json.put("status", "ok")
-                json.put("bytesWritten", target.length())
-            }
-            "run_build" -> {
-                val result = compiler.compileJavaWorkspace(workspaceRoot)
-                json.put("build_success", result.isSuccess)
-                json.put("diagnostics", result.diagnostics)
-            }
-            else -> {
-                json.put("status", "error")
-                json.put("message", "Tool $name not implemented")
-            }
-        }
-        return json
-    }
-}
-
-5. UI Layer & Editor Bridge (MainActivity.kt)
-Connect the Compose UI with the sora-editor Android View, workspace tree, and live agent chat panel.
-package com.agentide.app.ui
-
-import android.graphics.Typeface
-import android.os.Bundle
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Send
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
-import com.agentide.app.agent.AgentState
-import com.agentide.app.agent.GeminiDevAgent
-import com.agentide.app.compiler.AndroidCompiler
-import com.agentide.app.security.EncryptedConfigManager
-import io.github.rosemoe.sora.widget.CodeEditor
-import io.github.rosemoe.sora.langs.java.JavaLanguage
-import kotlinx.coroutines.launch
-import java.io.File
-
-class MainActivity : ComponentActivity() {
-    private lateinit var configManager: EncryptedConfigManager
-    private lateinit var workspaceDir: File
-    private lateinit var compiler: AndroidCompiler
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        configManager = EncryptedConfigManager(this)
-        workspaceDir = File(filesDir, "project_workspace").apply { mkdirs() }
-        compiler = AndroidCompiler(this)
-
-        // Seed basic file if empty
-        val sample = File(workspaceDir, "src/Main.java")
-        if (!sample.exists()) {
-            sample.parentFile?.mkdirs()
-            sample.writeText("public class Main {\n    public static void main(String[] args) {\n        System.out.println(\"Hello Autonomous IDE\");\n    }\n}")
-        }
-
-        setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
-                IdeAppRoot(
-                    configManager = configManager,
-                    workspaceDir = workspaceDir,
-                    compiler = compiler
-                )
+    private void collectJavaFiles(File dir, List<File> accumulator) {
+        if (dir == null || !dir.exists()) return;
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File file : files) {
+            if (file.isDirectory()) {
+                collectJavaFiles(file, accumulator);
+            } else if (file.getName().endsWith(".java")) {
+                accumulator.add(file);
             }
         }
     }
 }
 
-@Composable
-fun IdeAppRoot(
-    configManager: EncryptedConfigManager,
-    workspaceDir: File,
-    compiler: AndroidCompiler
-) {
-    var apiKey by remember { mutableStateOf(configManager.getApiKey()) }
+4. Agent Tool-Calling Engine (GeminiDevAgent.java)
+Orchestrates the ReAct execution loop using Gemini REST endpoint generateContent with structured Tool Declarations (read_file, write_file, list_workspace, run_build).
+package com.agentide.javaide.agent;
 
-    if (apiKey.isNullOrBlank()) {
-        ApiKeySetupScreen { inputKey ->
-            configManager.saveApiKey(inputKey)
-            apiKey = inputKey
-        }
-    } else {
-        val agent = remember(apiKey) {
-            GeminiDevAgent(apiKey!!, workspaceDir, compiler)
-        }
-        IdeMainDashboard(workspaceDir, agent, compiler)
+import com.agentide.javaide.compiler.JavaWorkspaceCompiler;
+import okhttp3.*;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.concurrent.TimeUnit;
+
+public class GeminiDevAgent {
+
+    public interface AgentCallback {
+        void onThinking(int step);
+        void onToolExecute(String toolName, String details);
+        void onComplete(String finalSummary);
+        void onError(String errorMessage);
     }
-}
 
-@Composable
-fun IdeMainDashboard(
-    workspaceDir: File,
-    agent: GeminiDevAgent,
-    compiler: AndroidCompiler
-) {
-    var activeFile by remember { mutableStateOf(File(workspaceDir, "src/Main.java")) }
-    var fileContent by remember { mutableStateOf(if (activeFile.exists()) activeFile.readText() else "") }
-    var promptInput by remember { mutableStateOf("") }
-    val logs = remember { mutableStateListOf<String>() }
-    val coroutineScope = rememberCoroutineScope()
-    var isRunning by remember { mutableStateOf(false) }
+    private final String apiKey;
+    private final File workspaceRoot;
+    private final JavaWorkspaceCompiler compiler;
+    private final OkHttpClient httpClient;
+    private final JSONArray conversationHistory;
 
-    Column(modifier = Modifier.fillMaxSize().background(Color(0xFF1E1E1E))) {
-        // Top Action Bar
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(text = "Workspace: ${activeFile.name}", color = Color.White)
-            IconButton(onClick = {
-                val res = compiler.compileJavaWorkspace(workspaceDir)
-                logs.add("Manual Build -> Success: ${res.isSuccess}\n${res.diagnostics}")
-            }) {
-                Icon(Icons.Default.PlayArrow, contentDescription = "Run Build", tint = Color.Green)
-            }
-        }
+    public GeminiDevAgent(String apiKey, File workspaceRoot, JavaWorkspaceCompiler compiler) {
+        this.apiKey = apiKey;
+        this.workspaceRoot = workspaceRoot;
+        this.compiler = compiler;
+        this.conversationHistory = new JSONArray();
+        this.httpClient = new OkHttpClient.Builder()
+                .connectTimeout(60, TimeUnit.SECONDS)
+                .readTimeout(60, TimeUnit.SECONDS)
+                .build();
+    }
 
-        // Code Editor
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { ctx ->
-                    CodeEditor(ctx).apply {
-                        typefaceText = Typeface.MONOSPACE
-                        setEditorLanguage(JavaLanguage())
-                        setText(fileContent)
+    public void executeTask(String prompt, AgentCallback callback) {
+        new Thread(() -> {
+            try {
+                // Initialize user turn
+                JSONObject userTurn = new JSONObject();
+                userTurn.put("role", "user");
+                JSONArray userParts = new JSONArray();
+                userParts.put(new JSONObject().put("text", prompt));
+                userTurn.put("parts", userParts);
+                conversationHistory.put(userTurn);
+
+                int maxIterations = 10;
+                for (int step = 1; step <= maxIterations; step++) {
+                    callback.onThinking(step);
+
+                    JSONObject requestBody = buildGeminiRequestBody();
+                    String responseJsonStr = postToGemini(requestBody);
+                    JSONObject geminiResponse = new JSONObject(responseJsonStr);
+
+                    if (!geminiResponse.has("candidates")) {
+                        callback.onError("Gemini API Error: " + responseJsonStr);
+                        return;
                     }
-                },
-                update = { editor ->
-                    if (editor.text.toString() != fileContent) {
-                        editor.setText(fileContent)
-                    }
-                }
-            )
-        }
 
-        // Logs and Agent Feed
-        LazyColumn(
-            modifier = Modifier.height(140.dp).fillMaxWidth().background(Color(0xFF121212)).padding(6.dp)
-        ) {
-            items(logs) { item ->
-                Text(text = item, color = Color(0xFF00FF66), style = MaterialTheme.typography.bodySmall)
-            }
-        }
+                    JSONObject candidate = geminiResponse.getJSONArray("candidates").getJSONObject(0);
+                    JSONObject content = candidate.getJSONObject("content");
+                    JSONArray parts = content.getJSONArray("parts");
 
-        // Agent Input Console
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            OutlinedTextField(
-                value = promptInput,
-                onValueChange = { promptInput = it },
-                placeholder = { Text("Give task to Agent (e.g. 'Add a bubble sort method and test')") },
-                modifier = Modifier.weight(1f),
-                enabled = !isRunning
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            IconButton(
-                enabled = !isRunning && promptInput.isNotBlank(),
-                onClick = {
-                    val task = promptInput
-                    promptInput = ""
-                    isRunning = true
-                    coroutineScope.launch {
-                        logs.add("Task: $task")
-                        agent.runAgenticTask(task).collect { state ->
-                            when (state) {
-                                is AgentState.Thinking -> logs.add("[Agent] Step ${state.step} thinking...")
-                                is AgentState.ToolExecution -> logs.add("[Tool] Executing ${state.toolName}")
-                                is AgentState.Success -> {
-                                    logs.add("[Complete] ${state.finalSummary}")
-                                    if (activeFile.exists()) fileContent = activeFile.readText()
-                                    isRunning = false
-                                }
-                                is AgentState.Error -> {
-                                    logs.add("[Error] ${state.message}")
-                                    isRunning = false
-                                }
-                            }
+                    conversationHistory.put(content); // record model turn
+
+                    JSONObject functionCall = null;
+                    String modelText = null;
+
+                    for (int i = 0; i < parts.length(); i++) {
+                        JSONObject part = parts.getJSONObject(i);
+                        if (part.has("functionCall")) {
+                            functionCall = part.getJSONObject("functionCall");
+                            break;
+                        } else if (part.has("text")) {
+                            modelText = part.getString("text");
                         }
                     }
+
+                    // If no function call, task finished
+                    if (functionCall == null) {
+                        callback.onComplete(modelText != null ? modelText : "Task completed.");
+                        return;
+                    }
+
+                    String fnName = functionCall.getString("name");
+                    JSONObject fnArgs = functionCall.optJSONObject("args");
+                    callback.onToolExecute(fnName, fnArgs != null ? fnArgs.toString() : "{}");
+
+                    JSONObject executionOutput = handleLocalTool(fnName, fnArgs);
+
+                    // Add function response turn
+                    JSONObject funcResponseTurn = new JSONObject();
+                    funcResponseTurn.put("role", "function");
+                    JSONArray fParts = new JSONArray();
+                    JSONObject fPart = new JSONObject();
+                    JSONObject fCallResponse = new JSONObject();
+                    fCallResponse.put("name", fnName);
+                    fCallResponse.put("response", executionOutput);
+                    fPart.put("functionResponse", fCallResponse);
+                    fParts.put(fPart);
+                    funcResponseTurn.put("parts", fParts);
+
+                    conversationHistory.put(funcResponseTurn);
                 }
-            ) {
-                Icon(Icons.Default.Send, contentDescription = "Execute", tint = Color.Cyan)
+
+                callback.onError("Reached step limit without completing task.");
+            } catch (Exception e) {
+                callback.onError("Execution exception: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    private JSONObject handleLocalTool(String name, JSONObject args) {
+        JSONObject result = new JSONObject();
+        try {
+            switch (name) {
+                case "list_workspace":
+                    JSONArray filesArray = new JSONArray();
+                    scanDir(workspaceRoot, workspaceRoot, filesArray);
+                    result.put("status", "ok");
+                    result.put("files", filesArray);
+                    break;
+
+                case "read_file":
+                    String relPath = args.getString("filePath");
+                    File targetRead = new File(workspaceRoot, relPath);
+                    if (targetRead.exists()) {
+                        String content = new String(Files.readAllBytes(targetRead.toPath()), StandardCharsets.UTF_8);
+                        result.put("status", "ok");
+                        result.put("content", content);
+                    } else {
+                        result.put("status", "error");
+                        result.put("message", "File does not exist: " + relPath);
+                    }
+                    break;
+
+                case "write_file":
+                    String writePath = args.getString("filePath");
+                    String writeContent = args.getString("content");
+                    File targetWrite = new File(workspaceRoot, writePath);
+                    if (targetWrite.getParentFile() != null) targetWrite.getParentFile().mkdirs();
+                    try (FileOutputStream fos = new FileOutputStream(targetWrite)) {
+                        fos.write(writeContent.getBytes(StandardCharsets.UTF_8));
+                    }
+                    result.put("status", "ok");
+                    result.put("message", "File written successfully.");
+                    break;
+
+                case "run_build":
+                    JavaWorkspaceCompiler.CompileResult buildRes = compiler.compile(workspaceRoot);
+                    result.put("isSuccess", buildRes.isSuccess);
+                    result.put("diagnostics", buildRes.diagnostics);
+                    break;
+
+                default:
+                    result.put("status", "error");
+                    result.put("message", "Unknown tool: " + name);
+                    break;
+            }
+        } catch (Exception e) {
+            try {
+                result.put("status", "error");
+                result.put("message", e.getMessage());
+            } catch (Exception ignored) {}
+        }
+        return result;
+    }
+
+    private void scanDir(File root, File current, JSONArray array) {
+        File[] list = current.listFiles();
+        if (list == null) return;
+        for (File f : list) {
+            if (f.isDirectory()) {
+                scanDir(root, f, array);
+            } else {
+                array.put(root.toURI().relativize(f.toURI()).getPath());
             }
         }
     }
-}
 
-@Composable
-fun ApiKeySetupScreen(onKeySaved: (String) -> Unit) {
-    var key by remember { mutableStateOf("") }
-    Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text("Setup Gemini Pro Key", style = MaterialTheme.typography.headlineSmall)
-        Spacer(modifier = Modifier.height(16.dp))
-        OutlinedTextField(
-            value = key,
-            onValueChange = { key = it },
-            label = { Text("Gemini API Key") },
-            modifier = Modifier.fillMaxWidth()
-        )
-        Spacer(modifier = Modifier.height(16.dp))
-        Button(
-            onClick = { onKeySaved(key) },
-            enabled = key.isNotBlank(),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("Save Encrypted Key & Launch")
+    private JSONObject buildGeminiRequestBody() throws Exception {
+        JSONObject root = new JSONObject();
+
+        // System Instruction
+        JSONObject systemInstruction = new JSONObject();
+        JSONArray sysParts = new JSONArray();
+        sysParts.put(new JSONObject().put("text",
+                "You are an expert autonomous software engineer working directly in a mobile IDE workspace. " +
+                "You inspect code using 'list_workspace' and 'read_file', modify code using 'write_file', " +
+                "and ALWAYS verify changes using 'run_build'. Fix compile errors iteratively before finishing."));
+        systemInstruction.put("parts", sysParts);
+        root.put("system_instruction", systemInstruction);
+
+        // Tool Declarations
+        JSONArray toolsArray = new JSONArray();
+        JSONObject functionDeclarations = new JSONObject();
+        JSONArray declList = new JSONArray();
+
+        declList.put(createToolSchema("list_workspace", "Lists all source files in workspace", new JSONObject()));
+        declList.put(createToolSchema("read_file", "Reads file contents",
+                new JSONObject().put("type", "OBJECT")
+                        .put("properties", new JSONObject().put("filePath", new JSONObject().put("type", "STRING").put("description", "Relative path to file")))
+                        .put("required", new JSONArray().put("filePath"))));
+        declList.put(createToolSchema("write_file", "Creates or updates a file",
+                new JSONObject().put("type", "OBJECT")
+                        .put("properties", new JSONObject().put("filePath", new JSONObject().put("type", "STRING")).put("content", new JSONObject().put("type", "STRING")))
+                        .put("required", new JSONArray().put("filePath").put("content"))));
+        declList.put(createToolSchema("run_build", "Compiles Java workspace and returns compiler diagnostics", new JSONObject()));
+
+        functionDeclarations.put("function_declarations", declList);
+        toolsArray.put(functionDeclarations);
+        root.put("tools", toolsArray);
+
+        // History
+        root.put("contents", conversationHistory);
+        return root;
+    }
+
+    private JSONObject createToolSchema(String name, String desc, JSONObject parameters) throws Exception {
+        JSONObject tool = new JSONObject();
+        tool.put("name", name);
+        tool.put("description", desc);
+        if (parameters.length() > 0) {
+            tool.put("parameters", parameters);
+        }
+        return tool;
+    }
+
+    private String postToGemini(JSONObject body) throws IOException {
+        String url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-pro:generateContent?key=" + apiKey;
+        RequestBody requestBody = RequestBody.create(body.toString(), MediaType.parse("application/json; charset=utf-8"));
+
+        Request request = new Request.Builder()
+                .url(url)
+                .post(requestBody)
+                .build();
+
+        try (Response response = httpClient.newCall(request).execute()) {
+            if (!response.isSuccessful() && response.body() != null) {
+                return response.body().string();
+            }
+            return response.body() != null ? response.body().string() : "{}";
         }
     }
 }
 
-Instructions for the Implementing Agent
- * Initialize Project: Create the Android project using Kotlin DSL and target Android 15 (API 35).
- * Setup Dependencies: Copy the Gradle block and sync with Maven Central.
- * Security: Implement EncryptedConfigManager ensuring zero plaintext tokens are committed to source control.
- * Toolchain Integration: Bind Eclipse ECJ compilation logic into AndroidCompiler for offline Java diagnostics.
- * ReAct Loop: Implement GeminiDevAgent with recursive/multi-turn tool execution (read_file, write_file, list_workspace, run_build).
- * Compose Interface: Embed sora-editor inside Compose AndroidView, wiring dynamic file-reloading when the agent writes to the workspace.
- * 
+5. UI Layouts & Main Activity
+res/layout/activity_main.xml
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="#1E1E1E">
+
+    <!-- Top Toolbar -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:padding="8dp"
+        android:gravity="center_vertical"
+        android:background="#252526">
+
+        <TextView
+            android:id="@+id/tvCurrentFile"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="src/Main.java"
+            android:textColor="#FFFFFF"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/btnBuild"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Build"
+            android:backgroundTint="#2E7D32" />
+    </LinearLayout>
+
+    <!-- Code Editor -->
+    <io.github.rosemoe.sora.widget.CodeEditor
+        android:id="@+id/codeEditor"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1" />
+
+    <!-- Terminal Output -->
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="120dp"
+        android:background="#121212"
+        android:padding="6dp">
+
+        <TextView
+            android:id="@+id/tvLogs"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:text="[Ready] Workspace Initialized."
+            android:textColor="#00FF66"
+            android:textSize="12sp" />
+    </ScrollView>
+
+    <!-- Prompt Bar -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:padding="8dp"
+        android:background="#2D2D30">
+
+        <EditText
+            android:id="@+id/etPrompt"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:hint="Ask Gemini agent to add features/fix code..."
+            android:textColor="#FFFFFF"
+            android:textColorHint="#888888"
+            android:background="@android:color/transparent" />
+
+        <Button
+            android:id="@+id/btnSend"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Run"
+            android:backgroundTint="#007ACC" />
+    </LinearLayout>
+</LinearLayout>
+
+MainActivity.java
+package com.agentide.javaide;
+
+import android.content.DialogInterface;
+import android.graphics.Typeface;
+import android.os.Bundle;
+import android.view.View;
+import android.widget.EditText;
+import android.widget.Toast;
+import androidx.appcompat.app.AlertDialog;
+import androidx.appcompat.app.AppCompatActivity;
+
+import com.agentide.javaide.agent.GeminiDevAgent;
+import com.agentide.javaide.compiler.JavaWorkspaceCompiler;
+import com.agentide.javaide.databinding.ActivityMainBinding;
+import com.agentide.javaide.security.SecureConfigManager;
+
+import io.github.rosemoe.sora.langs.java.JavaLanguage;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+
+public class MainActivity extends AppCompatActivity {
+
+    private ActivityMainBinding binding;
+    private SecureConfigManager configManager;
+    private JavaWorkspaceCompiler compiler;
+    private GeminiDevAgent agent;
+    private File workspaceRoot;
+    private File activeFile;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        binding = ActivityMainBinding.inflate(getLayoutInflater());
+        setContentView(binding.getRoot());
+
+        configManager = new SecureConfigManager(this);
+        compiler = new JavaWorkspaceCompiler();
+        workspaceRoot = new File(getFilesDir(), "workspace");
+        if (!workspaceRoot.exists()) workspaceRoot.mkdirs();
+
+        setupEditor();
+        seedWorkspace();
+
+        if (!configManager.hasApiKey()) {
+            promptApiKeyDialog();
+        } else {
+            initAgent(configManager.getApiKey());
+        }
+
+        binding.btnBuild.setOnClickListener(v -> {
+            saveCurrentFile();
+            JavaWorkspaceCompiler.CompileResult res = compiler.compile(workspaceRoot);
+            appendLog("\n--- Manual Build ---\n" + res.diagnostics);
+        });
+
+        binding.btnSend.setOnClickListener(v -> {
+            String prompt = binding.etPrompt.getText().toString().trim();
+            if (prompt.isEmpty() || agent == null) return;
+
+            saveCurrentFile();
+            binding.btnSend.setEnabled(false);
+            appendLog("\n[User Goal]: " + prompt);
+            binding.etPrompt.setText("");
+
+            agent.executeTask(prompt, new GeminiDevAgent.AgentCallback() {
+                @Override
+                public void onThinking(int step) {
+                    runOnUiThread(() -> appendLog("[Agent] Step " + step + ": Thinking & analyzing..."));
+                }
+
+                @Override
+                public void onToolExecute(String toolName, String details) {
+                    runOnUiThread(() -> appendLog("[Agent Tool]: " + toolName + " -> " + details));
+                }
+
+                @Override
+                public void onComplete(String finalSummary) {
+                    runOnUiThread(() -> {
+                        appendLog("[Agent Finished]:\n" + finalSummary);
+                        binding.btnSend.setEnabled(true);
+                        reloadActiveFile();
+                    });
+                }
+
+                @Override
+                public void onError(String errorMessage) {
+                    runOnUiThread(() -> {
+                        appendLog("[Error]: " + errorMessage);
+                        binding.btnSend.setEnabled(true);
+                    });
+                }
+            });
+        });
+    }
+
+    private void setupEditor() {
+        binding.codeEditor.setTypefaceText(Typeface.MONOSPACE);
+        binding.codeEditor.setEditorLanguage(new JavaLanguage());
+    }
+
+    private void seedWorkspace() {
+        File src = new File(workspaceRoot, "src");
+        src.mkdirs();
+        activeFile = new File(src, "Main.java");
+        if (!activeFile.exists()) {
+            String initial = "public class Main {\n    public static void main(String[] args) {\n        System.out.println(\"Hello Autonomous Agent IDE!\");\n    }\n}";
+            try (FileOutputStream fos = new FileOutputStream(activeFile)) {
+                fos.write(initial.getBytes(StandardCharsets.UTF_8));
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }
+        reloadActiveFile();
+    }
+
+    private void reloadActiveFile() {
+        try {
+            if (activeFile.exists()) {
+                String content = new String(Files.readAllBytes(activeFile.toPath()), StandardCharsets.UTF_8);
+                binding.codeEditor.setText(content);
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    private void saveCurrentFile() {
+        try (FileOutputStream fos = new FileOutputStream(activeFile)) {
+            fos.write(binding.codeEditor.getText().toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    private void initAgent(String apiKey) {
+        agent = new GeminiDevAgent(apiKey, workspaceRoot, compiler);
+    }
+
+    private void appendLog(String message) {
+        binding.tvLogs.append("\n" + message);
+    }
+
+    private void promptApiKeyDialog() {
+        final EditText input = new EditText(this);
+        input.setHint("AIzaSy...");
+
+        new AlertDialog.Builder(this)
+                .setTitle("Configure Gemini API Key")
+                .setMessage("Enter your Gemini API key to activate the autonomous coding agent. It will be encrypted locally.")
+                .setView(input)
+                .setCancelable(false)
+                .setPositiveButton("Save", (dialog, which) -> {
+                    String key = input.getText().toString().trim();
+                    if (!key.isEmpty()) {
+                        configManager.saveApiKey(key);
+                        initAgent(key);
+                        Toast.makeText(this, "Key encrypted and saved.", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .show();
+    }
+}
+
+Instructions for the Development Agent
+ * Initialize Java Project: Create a standard Android Java application targeting API 35.
+ * Configure Build: Add OkHttp, Sora Editor, Eclipse ECJ, and Jetpack Security dependencies to build.gradle.
+ * Hardware Keystore: Implement SecureConfigManager.java ensuring the key is stored in AES-256 GCM encrypted shared preferences.
+ * Compile Toolchain: Implement JavaWorkspaceCompiler.java with in-process ECJ execution to parse .java files into .class files and intercept logs.
+ * Agent ReAct Loop: Implement GeminiDevAgent.java using OkHttp to run multi-turn tool loops with Gemini Pro.
+ * UI Integration: Implement MainActivity.java and activity_main.xml to link the live code editor, log stream, and agent trigger buttons.
